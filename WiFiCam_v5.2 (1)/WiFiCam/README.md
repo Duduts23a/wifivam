@@ -68,3 +68,13 @@ Belum dibuild sebagai APK dan belum dites di HP; build lewat Android Studio.
 Pilihan Kamera: "USB (capture card / UVC)" memakai Camera2 LENS_FACING_EXTERNAL. Stream bisa dimulai saat kamera belum dicolok dan
 pulih otomatis saat kamera dicabut lalu dicolok lagi. Info & log memuat laporan USB/Camera2. Lihat README_TRANSMITTER.md.
 Belum dites dengan perangkat sungguhan; bergantung pada dukungan kamera eksternal di HP.
+
+## v5.3: Canon DSLR langsung lewat USB-OTG
+Pilihan Kamera baru: "Canon DSLR (USB-OTG / PTP)". WiFiCam meminta izin USB, mengaktifkan Canon EOS Live View, menampilkan preview
+di HP, lalu mengirimnya ke OBS/VLC lewat RTSP yang sama. Live View JPEG dari kamera diubah ke H.264/HEVC oleh encoder HP.
+Mode ini ditujukan untuk Canon EOS 60D dan EOS 600D / Kiss X5 yang mengiklankan operasi EVF Canon; kamera lain hanya dapat bekerja
+jika mendukung operasi PTP yang sama. Pakai kabel data USB dan adaptor OTG; kamera harus menyala dan baterainya cukup.
+
+Kontrol ISO, shutter, fokus, dan tombol shutter dari Helicon Remote belum menjadi bagian dari mode ini. Mode PTP saat ini memilih output
+EVF ke PC/USB; layar kamera bisa mati saat Live View dikirim ke HP, sehingga preview bersamaan di layar kamera dan HP tidak dijamin.
+Belum diuji dengan kamera fisik, jadi kompatibilitas PTP, tampilan LCD, dan performa FPS harus diverifikasi pada bodi kamera yang dipakai.

@@ -2,6 +2,12 @@ package com.hec.wificam
 
 import android.annotation.SuppressLint
 import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.graphics.Canvas
+import android.graphics.Color
+import android.graphics.Paint
+import android.graphics.RectF
 import android.graphics.Rect
 import android.graphics.SurfaceTexture
 import android.hardware.camera2.CameraCaptureSession
@@ -52,11 +58,15 @@ class CameraEncoder(
     private var camera: CameraDevice? = null
     private var session: CameraCaptureSession? = null
     private var drain: Thread? = null
+    private var usbFrameThread: Thread? = null
     private var encSurface: Surface? = null
+    @Volatile private var previewSurface: Surface? = null
+    private val previewSurfaceLock = Any()
+    private val previewPaint = Paint(Paint.FILTER_BITMAP_FLAG)
+    private var canonLiveView: CanonEosLiveView? = null
     private var cameraChars: CameraCharacteristics? = null
     private var activeArray: Rect? = null
     private var builder: CaptureRequest.Builder? = null
-    private var previewSurface: Surface? = null
     private var previewDisabled = false
     private var pendingRelease: SurfaceTexture? = null
     private var cameraMgr: CameraManager? = null
@@ -167,6 +177,10 @@ class CameraEncoder(
 
     @SuppressLint("MissingPermission")
     private fun startInternal() {
+        if (cfg.directUsb) {
+            startCanonUsb()
+            return
+        }
         val mgr = context.getSystemService(Context.CAMERA_SERVICE) as CameraManager
         val wanted = when {
             cfg.external -> CameraCharacteristics.LENS_FACING_EXTERNAL
@@ -269,6 +283,150 @@ class CameraEncoder(
                 "${actualSize.width}x${actualSize.height}@$effFps ${effKbps / 1000.0}Mbps")
         }
         openCamera()
+    }
+
+    private fun startCanonUsb() {
+        val usb = context.getSystemService(Context.USB_SERVICE) as android.hardware.usb.UsbManager
+        val device = CanonEosLiveView.findDevice(usb)
+            ?: throw CanonUsbUnavailableException(
+                "Canon camera USB tidak terdeteksi. Sambungkan kamera dengan kabel USB-OTG."
+            )
+        val source = CanonEosLiveView.open(context, device)
+        canonLiveView = source
+
+        val wantHevc = cfg.codec == 1 && hevcAvailable()
+        val mime = if (wantHevc) MediaFormat.MIMETYPE_VIDEO_HEVC else MediaFormat.MIMETYPE_VIDEO_AVC
+        var picked = pickEncoder(mime)
+        if (picked == null && wantHevc) picked = pickEncoder(MediaFormat.MIMETYPE_VIDEO_AVC)
+        if (picked == null) throw IllegalStateException("Tidak ada encoder video yang kompatibel di HP ini.")
+        encoderName = picked.name
+        encoderHardware = isHardware(picked)
+        if (!encoderHardware) note("Encoder software dipakai (${picked.name}): beban CPU dan panas bisa meningkat")
+
+        val selectedMime = if (picked.supportedTypes.any { it.equals(MediaFormat.MIMETYPE_VIDEO_HEVC, true) } &&
+            wantHevc
+        ) MediaFormat.MIMETYPE_VIDEO_HEVC else MediaFormat.MIMETYPE_VIDEO_AVC
+        val videoCaps = picked.getCapabilitiesForType(selectedMime).videoCapabilities
+        val requested = Size(cfg.width and -2, cfg.height and -2)
+        val candidates = listOf(
+            requested,
+            Size(1920, 1080),
+            Size(1280, 720),
+            Size(960, 540),
+            Size(640, 480),
+        ).distinct().filter { it.width <= requested.width && it.height <= requested.height }
+        actualSize = candidates.firstOrNull { videoCaps.isSizeSupported(it.width, it.height) }
+            ?: throw IllegalStateException("Encoder tidak mendukung resolusi ${cfg.width}x${cfg.height} atau resolusi lebih rendah.")
+        previewSize = actualSize
+        effFps = cfg.fps.coerceAtLeast(1)
+        val fpsRange = try {
+            videoCaps.getSupportedFrameRatesFor(actualSize.width, actualSize.height)
+        } catch (_: Exception) {
+            null
+        }
+        if (fpsRange != null) {
+            val supportedFps = effFps.coerceIn(fpsRange.lower.toInt(), fpsRange.upper.toInt())
+            if (supportedFps != effFps) note("FPS ${effFps} tidak didukung encoder, memakai $supportedFps")
+            effFps = supportedFps
+        }
+        effKbps = cfg.bitrateKbps
+        val range = videoCaps.bitrateRange
+        effKbps = effKbps.coerceIn((range.lower / 1000).coerceAtLeast(1), (range.upper / 1000).coerceAtLeast(1))
+        isExternal = true
+        sensorOrientation = 0
+        hasFlash = false
+        info = "Canon USB-OTG menghubungkan Live View ${actualSize.width}x${actualSize.height}"
+
+        running = true
+        if (!previewOnly) {
+            val c = createEncoder(actualSize, picked)
+            encSurface = c.createInputSurface()
+            c.start()
+            codec = c
+            lastMetricNs = System.nanoTime()
+            drain = Thread({ drainLoop(c) }, "wificam-drain").also { it.isDaemon = true; it.start() }
+            Diag.event("encoder", "${encoderName} USB-OTG ${actualSize.width}x${actualSize.height}@$effFps ${effKbps / 1000.0}Mbps")
+        }
+        usbFrameThread = Thread({ canonFrameLoop(source) }, "wificam-canon-usb").also {
+            it.isDaemon = true
+            it.start()
+        }
+    }
+
+    private fun canonFrameLoop(source: CanonEosLiveView) {
+        var nextFrameNs = System.nanoTime()
+        val intervalNs = 1_000_000_000L / effFps.coerceAtLeast(1)
+        var renderer: CodecSurfaceRenderer? = null
+        try {
+            val cameraInfo = source.start()
+            info = "${cameraInfo.model} USB-OTG Live View ${actualSize.width}x${actualSize.height}"
+            if (!previewOnly) {
+                renderer = CodecSurfaceRenderer(
+                    checkNotNull(encSurface),
+                    actualSize.width,
+                    actualSize.height,
+                )
+            }
+            while (running) {
+                val jpeg = source.readFrame()
+                val bitmap = BitmapFactory.decodeByteArray(jpeg, 0, jpeg.size)
+                    ?: throw IllegalStateException("JPEG Live View Canon tidak dapat dibaca.")
+                try {
+                    renderer?.draw(bitmap, System.nanoTime())
+                    drawPreview(bitmap)
+                    capFrames.incrementAndGet()
+                } finally {
+                    bitmap.recycle()
+                }
+                nextFrameNs += intervalNs
+                val waitNs = nextFrameNs - System.nanoTime()
+                if (waitNs > 0) {
+                    try {
+                        Thread.sleep(waitNs / 1_000_000L, (waitNs % 1_000_000L).toInt())
+                    } catch (_: InterruptedException) {
+                        if (!running) break
+                    }
+                } else {
+                    nextFrameNs = System.nanoTime()
+                }
+            }
+        } catch (e: Exception) {
+            if (running) {
+                Diag.event("usb", "Canon Live View gagal: ${e.message ?: e.javaClass.simpleName}")
+                fail("Canon USB Live View gagal: ${e.message ?: e.javaClass.simpleName}")
+            }
+        } finally {
+            try { renderer?.close() } catch (_: Exception) {}
+            try { source.close() } catch (_: Exception) {}
+        }
+    }
+
+    private fun drawPreview(bitmap: Bitmap) {
+        synchronized(previewSurfaceLock) {
+            drawToSurface(previewSurface, bitmap)
+        }
+    }
+
+    private fun drawToSurface(surface: Surface?, bitmap: Bitmap) {
+        if (surface == null || !surface.isValid) return
+        var canvas: Canvas? = null
+        try {
+            canvas = surface.lockCanvas(null)
+            canvas.drawColor(Color.BLACK)
+            val dst = fitRect(bitmap.width, bitmap.height, canvas.width, canvas.height)
+            canvas.drawBitmap(bitmap, null, dst, previewPaint)
+        } finally {
+            if (canvas != null) surface.unlockCanvasAndPost(canvas)
+        }
+    }
+
+    private fun fitRect(sourceWidth: Int, sourceHeight: Int, targetWidth: Int, targetHeight: Int): RectF {
+        val scale = minOf(targetWidth.toFloat() / sourceWidth, targetHeight.toFloat() / sourceHeight)
+        val width = sourceWidth * scale
+        val height = sourceHeight * scale
+        val left = (targetWidth - width) / 2f
+        val top = (targetHeight - height) / 2f
+        return RectF(left, top, left + width, top + height)
     }
 
     private fun isHardware(ci: android.media.MediaCodecInfo): Boolean =
@@ -742,6 +900,14 @@ class CameraEncoder(
 
     fun setPreview(tex: SurfaceTexture) {
         previewTextureAttached = tex
+        if (cfg.directUsb) {
+            synchronized(previewSurfaceLock) {
+                try { previewSurface?.release() } catch (_: Exception) {}
+                tex.setDefaultBufferSize(previewSize.width, previewSize.height)
+                previewSurface = Surface(tex)
+            }
+            return
+        }
         camHandler.post {
             try { previewSurface?.release() } catch (_: Exception) {}
             tex.setDefaultBufferSize(previewSize.width, previewSize.height)
@@ -754,6 +920,14 @@ class CameraEncoder(
     /** Lepas preview; texture dilepas setelah sesi kamera dibangun ulang tanpa preview. */
     fun detachPreview(tex: SurfaceTexture) {
         if (previewTextureAttached === tex) previewTextureAttached = null
+        if (cfg.directUsb) {
+            synchronized(previewSurfaceLock) {
+                try { previewSurface?.release() } catch (_: Exception) {}
+                previewSurface = null
+            }
+            try { tex.release() } catch (_: Exception) {}
+            return
+        }
         camHandler.post {
             try { previewSurface?.release() } catch (_: Exception) {}
             previewSurface = null
@@ -816,6 +990,16 @@ class CameraEncoder(
         if (t != null && t != Thread.currentThread()) {
             try { t.join(800) } catch (_: Exception) {}
         }
+        usbFrameThread?.interrupt()
+        val usbThread = usbFrameThread
+        if (usbThread != null && usbThread !== Thread.currentThread()) {
+            try { usbThread.join(5500) } catch (_: Exception) {}
+        }
+        usbFrameThread = null
+        try { canonLiveView?.close() } catch (e: Exception) {
+            Diag.event("usb", "stop Canon Live View: ${e.message}")
+        }
+        canonLiveView = null
         try { codec?.stop() } catch (_: Exception) {}
         try { codec?.release() } catch (_: Exception) {}
         codec = null

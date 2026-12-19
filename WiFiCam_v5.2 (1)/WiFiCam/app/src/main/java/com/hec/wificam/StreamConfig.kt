@@ -13,4 +13,5 @@ data class StreamConfig(
     val minBitrateKbps: Int = 0, // batas bawah bitrate adaptif (0 = otomatis)
     val maxClients: Int = 1,     // jumlah client RTSP aktif
     val external: Boolean = false, // true = kamera USB (capture card / UVC) lewat Camera2 LENS_FACING_EXTERNAL
+    val directUsb: Boolean = false, // true = Canon EOS Live View lewat USB-OTG/PTP
 )

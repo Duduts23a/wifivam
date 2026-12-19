@@ -2,8 +2,11 @@ package com.hec.wificam
 
 import android.Manifest
 import android.app.AlertDialog
+import android.app.PendingIntent
+import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.content.SharedPreferences
 import android.content.pm.PackageManager
 import android.graphics.Color
@@ -89,10 +92,34 @@ class MainActivity : ComponentActivity() {
     private var lastOn: Boolean? = null
     private var pendingStart = false
     private var lastXformKey = ""
+    private var usbPermissionPending = false
+    private val usbPermissionAction = "com.hec.wificam.CANON_USB_PERMISSION"
+    private val usbPermissionReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: Intent) {
+            usbPermissionPending = false
+            if (intent.action != usbPermissionAction) return
+            if (intent.getBooleanExtra(UsbManager.EXTRA_PERMISSION_GRANTED, false)) {
+                if (pendingStart) {
+                    pendingStart = false
+                    startStream()
+                } else {
+                    startPreviewEngine()
+                }
+            } else {
+                pendingStart = false
+                toast("Izin USB kamera Canon ditolak")
+            }
+        }
+    }
 
     private val resolutions = listOf("1280x720", "1920x1080", "2560x1440", "3840x2160")
     private val fpsList = listOf(24, 30, 60)
-    private val cams = listOf("Belakang", "Depan", "USB (capture card / UVC)")
+    private val cams = listOf(
+        "Belakang",
+        "Depan",
+        "USB (capture card / UVC)",
+        "Canon DSLR (USB-OTG / PTP)",
+    )
     private val bufModes = listOf("Stabil (buffer 1 detik)", "Seimbang (0,5 detik)", "Latensi rendah (0,25 detik)")
     private val bufMsList = listOf(1000, 500, 250)
     private val codecs = listOf("H.264 (paling kompatibel)", "HEVC / H.265 (bitrate lebih hemat)")
@@ -131,6 +158,12 @@ class MainActivity : ComponentActivity() {
         setupWindow()
         setContentView(R.layout.activity_main)
         prefs = getSharedPreferences("wificam", Context.MODE_PRIVATE)
+        ContextCompat.registerReceiver(
+            this,
+            usbPermissionReceiver,
+            IntentFilter(usbPermissionAction),
+            ContextCompat.RECEIVER_NOT_EXPORTED,
+        )
 
         previewHost = findViewById(R.id.previewHost)
         preview = findViewById(R.id.preview)
@@ -253,6 +286,11 @@ class MainActivity : ComponentActivity() {
         super.onPause()
     }
 
+    override fun onDestroy() {
+        try { unregisterReceiver(usbPermissionReceiver) } catch (_: Exception) {}
+        super.onDestroy()
+    }
+
     override fun onWindowFocusChanged(hasFocus: Boolean) {
         super.onWindowFocusChanged(hasFocus)
         if (hasFocus) hideBars()
@@ -291,6 +329,7 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun cfgFromPrefs(): StreamConfig {
+        val camera = prefs.getInt("cam", 0)
         val (w, h) = resolutions[prefs.getInt("res", 1).coerceIn(0, resolutions.size - 1)]
             .split("x").map { it.toInt() }
         return StreamConfig(
@@ -298,23 +337,29 @@ class MainActivity : ComponentActivity() {
             fps = fpsList[prefs.getInt("fps", 1).coerceIn(0, fpsList.size - 1)],
             bitrateKbps = prefs.getInt("mbps", 20).coerceIn(1, 100) * 1000,
             port = prefs.getInt("port", 8554).coerceIn(1024, 65535),
-            front = prefs.getInt("cam", 0) == 1,
-            external = prefs.getInt("cam", 0) == 2,
+            front = camera == 1,
+            external = camera == 2,
+            directUsb = camera == 3,
         )
     }
 
     private fun startPreviewEngine() {
         if (!resumed || StreamService.running || starting || previewEngine != null) return
-        if (!hasCamera() || SystemClock.elapsedRealtime() < noPreviewUntil) return
+        val cfg = cfgFromPrefs()
+        if ((!cfg.directUsb && !hasCamera()) || SystemClock.elapsedRealtime() < noPreviewUntil) return
+        if (cfg.directUsb && !ensureCanonUsbPermission()) return
         val e = CameraEncoder(
             context = applicationContext,
-            cfg = cfgFromPrefs(),
+            cfg = cfg,
             pro = pro,
             previewOnly = true,
             onFrame = { _, _, _ -> },
             fail = { msg ->
                 runOnUiThread {
-                    if (!cfgFromPrefs().external) toast(msg)
+                    val current = cfgFromPrefs()
+                    if (!current.external && (!current.directUsb || !msg.contains("tidak terdeteksi", true))) {
+                        toast(msg)
+                    }
                     noPreviewUntil = SystemClock.elapsedRealtime() + 5000
                     stopPreviewEngine()
                 }
@@ -326,9 +371,27 @@ class MainActivity : ComponentActivity() {
             attachPreview()
         } catch (ex: Exception) {
             try { e.stop() } catch (_: Exception) {}
-            noPreviewUntil = SystemClock.elapsedRealtime() + (if (cfgFromPrefs().external) 3000 else 5000)
-            if (!cfgFromPrefs().external) toast("Preview gagal: ${ex.message}")
+            noPreviewUntil = SystemClock.elapsedRealtime() + (if (cfgFromPrefs().external || cfgFromPrefs().directUsb) 3000 else 5000)
+            if (!cfgFromPrefs().external && !cfgFromPrefs().directUsb) toast("Preview gagal: ${ex.message}")
         }
+    }
+
+    private fun ensureCanonUsbPermission(): Boolean {
+        val manager = getSystemService(Context.USB_SERVICE) as UsbManager
+        val device = CanonEosLiveView.findDevice(manager) ?: return false
+        if (manager.hasPermission(device)) return true
+        if (!usbPermissionPending) {
+            usbPermissionPending = true
+            val permissionIntent = PendingIntent.getBroadcast(
+                this,
+                712,
+                Intent(usbPermissionAction).setPackage(packageName),
+                PendingIntent.FLAG_UPDATE_CURRENT or
+                    (if (Build.VERSION.SDK_INT >= 31) PendingIntent.FLAG_MUTABLE else 0),
+            )
+            manager.requestPermission(device, permissionIntent)
+        }
+        return false
     }
 
     private fun stopPreviewEngine() {
@@ -345,6 +408,20 @@ class MainActivity : ComponentActivity() {
 
     private fun startStream() {
         val cfg = cfgFromPrefs()
+        if (!hasCamera()) {
+            pendingStart = true
+            askPermissions()
+            return
+        }
+        if (cfg.directUsb && !ensureCanonUsbPermission()) {
+            pendingStart = true
+            val manager = getSystemService(Context.USB_SERVICE) as UsbManager
+            if (CanonEosLiveView.findDevice(manager) == null) {
+                pendingStart = false
+                toast("Sambungkan Canon dengan kabel USB-OTG, lalu coba lagi")
+            }
+            return
+        }
         stopPreviewEngine()
         starting = true
         startingSince = SystemClock.elapsedRealtime()
@@ -354,6 +431,7 @@ class MainActivity : ComponentActivity() {
             .putExtra("kbps", cfg.bitrateKbps).putExtra("port", cfg.port)
             .putExtra("front", cfg.front)
             .putExtra("ext", cfg.external)
+            .putExtra("ptp", cfg.directUsb)
             .putExtra("adaptive", prefs.getBoolean("adaptive", true))
             .putExtra("minkbps", prefs.getInt("minmbps", 0) * 1000)
             .putExtra("codec", prefs.getInt("codec", 0))
@@ -468,8 +546,9 @@ class MainActivity : ComponentActivity() {
 
         val cfg0 = cfgFromPrefs()
         tvHint.text = when {
-            !hasCamera() -> "Izin kamera dibutuhkan"
-            StreamService.waitingUsb -> "Menunggu kamera USB...\nStream sudah aktif, gambar muncul setelah capture card terdeteksi"
+            !cfg0.directUsb && !hasCamera() -> "Izin kamera dibutuhkan"
+            StreamService.waitingUsb -> "Menunggu kamera USB...\nStream tetap aktif, preview muncul saat kamera terdeteksi"
+            e == null && !on && cfg0.directUsb -> "Sambungkan Canon USB-OTG lalu izinkan akses USB\nLive View dimulai saat preview atau stream aktif"
             e == null && !on && cfg0.external -> "Kamera USB belum terdeteksi\nColok capture card (UVC) ke HP, pakai hub OTG yang bisa mengisi daya"
             e?.previewUnavailable == true -> "Preview tidak didukung di mode ini\n(stream tetap jalan)"
             else -> ""
@@ -550,13 +629,13 @@ class MainActivity : ComponentActivity() {
                 Chip.WB -> (WB_LABELS[pro.wbMode] ?: "Auto") + (if (pro.awbLock) " 🔒" else "")
                 Chip.ZOOM -> String.format(Locale.US, "%.1fx", pro.zoom)
             }
-            val supported = c == null || when (chip) {
+            val supported = !cfgFromPrefs().directUsb && (c == null || when (chip) {
                 Chip.EV -> c.evMax > c.evMin
                 Chip.ISO, Chip.SHUTTER -> c.hasManualSensor && c.isoRange != null && c.exposureRange != null
                 Chip.FOCUS -> c.minFocusDiopter > 0f
                 Chip.WB -> c.wbModes.size > 1
                 Chip.ZOOM -> c.zoomMax > c.zoomMin
-            }
+            })
             tv.text = "${chip.label}\n${if (supported) value else "N/A"}"
             tv.alpha = if (supported) 1f else 0.5f
             tv.isSelected = chip == selected
@@ -601,7 +680,10 @@ class MainActivity : ComponentActivity() {
         }
         val caps = engine()?.caps
         if (caps == null) {
-            toast("Kamera belum siap")
+            toast(
+                if (cfgFromPrefs().directUsb) "Kontrol kamera USB belum tersedia; WiFiCam hanya mengambil Live View."
+                else "Kamera belum siap"
+            )
             return
         }
         when (c) {
@@ -846,11 +928,22 @@ class MainActivity : ComponentActivity() {
      */
     private fun usbReport(): String {
         val sb = StringBuilder("== Kamera USB (mode transmitter) ==\n")
+        if (cfgFromPrefs().directUsb) {
+            sb.append("Mode aktif: Canon DSLR langsung lewat USB-OTG/PTP\n")
+        }
         sb.append("Fitur kamera eksternal HP: ")
             .append(if (packageManager.hasSystemFeature(android.content.pm.PackageManager.FEATURE_CAMERA_EXTERNAL)) "ADA" else "TIDAK ADA (HP mungkin tidak mendukung webcam USB lewat Camera2)")
             .append("\n")
         try {
             val um = getSystemService(Context.USB_SERVICE) as UsbManager
+            val canon = CanonEosLiveView.findDevice(um)
+            sb.append("Canon DSLR PTP: ")
+                .append(
+                    canon?.let {
+                        "${it.productName ?: it.deviceName} (${if (um.hasPermission(it)) "izin ada" else "izin belum diberikan"})"
+                    } ?: "tidak terdeteksi"
+                )
+                .append("\n")
             val devs = um.deviceList.values
             if (devs.isEmpty()) {
                 sb.append("Perangkat USB terpasang: tidak ada\n")

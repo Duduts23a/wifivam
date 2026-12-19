@@ -37,3 +37,13 @@ pemulihan, log) ikut bekerja.
 - Belum dites dengan capture card atau HP sungguhan (A34 khususnya). Kode ini hanya lolos compile-check.
 - Beban dekode MJPEG oleh sistem Android (HAL) dan panas HP belum diketahui. Pantau suhu dan angka "kamera / encoder fps" di layar.
 - Delay lebih besar dari kamera bawaan karena ada dekode MJPEG sebelum encode.
+
+## Alternatif: Canon DSLR langsung lewat USB-OTG
+Untuk Canon EOS 60D atau EOS 600D / Kiss X5, pilih **Canon DSLR (USB-OTG / PTP)** di Pengaturan. Sambungkan port USB kamera
+langsung ke HP memakai kabel data dan adaptor OTG, izinkan akses USB saat diminta, lalu mulai preview atau stream. Jalur ini membaca
+JPEG Canon EOS Live View lewat PTP, menampilkan preview di HP, dan meng-encode-nya ke H.264/HEVC untuk RTSP.
+
+Jalur PTP ini berbeda dari capture card UVC di atas; jangan sambungkan HDMI capture card saat memilih mode Canon PTP. Fitur Live View
+bergantung pada kamera yang mengiklankan operasi EVF Canon yang dibutuhkan. Kontrol kamera selain Live View belum didukung. Mode ini
+memilih output EVF ke PC/USB, sehingga LCD kamera bisa mati; preview bersamaan di LCD dan HP tidak dijamin. Mode ini belum diuji dengan
+kamera fisik; coba lebih dulu dengan baterai penuh dan resolusi/FPS rendah.

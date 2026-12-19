@@ -127,6 +127,7 @@ class StreamService : Service() {
             port = intent.getIntExtra("port", 8554),
             front = intent.getBooleanExtra("front", false),
             external = intent.getBooleanExtra("ext", false),
+            directUsb = intent.getBooleanExtra("ptp", false),
             adaptive = intent.getBooleanExtra("adaptive", true),
             codec = intent.getIntExtra("codec", 0),
             bufferMs = intent.getIntExtra("bufms", 1000),
@@ -163,7 +164,7 @@ class StreamService : Service() {
             try {
                 enc.start() // validasi + buka kamera/encoder; melempar exception kalau tidak bisa
             } catch (e: Exception) {
-                if (!c.external) throw e
+                if (!c.external && !(c.directUsb && e is CanonUsbUnavailableException)) throw e
                 // Mode transmitter: kamera USB belum dicolok. Stream tetap dimulai (server hidup) dan menunggu kamera.
                 waiting = true
                 try { enc.stop() } catch (_: Exception) {}
@@ -338,9 +339,15 @@ class StreamService : Service() {
     /** Kegagalan kamera/encoder: coba pulihkan tanpa menutup app (maks 3x per menit), server RTSP tetap hidup. */
     private fun onEncoderFailure(reason: String) {
         if (!running || recovering) return
+        if (cfg?.directUsb == true && reason.contains("does not support USB Live View", ignoreCase = true)) {
+            lastError = reason
+            Diag.event("recovery", "Canon USB Live View tidak didukung: $reason")
+            shutdown()
+            return
+        }
         val now = SystemClock.elapsedRealtime()
         while (recoveryTimes.isNotEmpty() && now - recoveryTimes.first() > 60_000L) recoveryTimes.removeFirst()
-        if (cfg?.external != true && recoveryTimes.size >= MAX_RECOVERIES_PER_MIN) {
+        if (cfg?.external != true && cfg?.directUsb != true && recoveryTimes.size >= MAX_RECOVERIES_PER_MIN) {
             val msg = "Gagal dipulihkan berulang kali: $reason"
             Diag.event("recovery", msg)
             lastError = msg
@@ -383,7 +390,10 @@ class StreamService : Service() {
             encoder = null
             recoveryAttempt++
             Diag.event("recovery", "percobaan $recoveryAttempt gagal: ${e.message ?: e.javaClass.simpleName}")
-            if (cfg?.external == true && running) {
+            if (
+                (cfg?.external == true || (cfg?.directUsb == true && e is CanonUsbUnavailableException)) &&
+                running
+            ) {
                 // Kamera USB dicabut / belum dicolok: server tetap hidup, coba lagi tiap 2 detik sampai terdeteksi
                 waitingUsb = true
                 Diag.eventLimited("usb", 10_000, "recovery", "menunggu kamera USB: ${e.message ?: e.javaClass.simpleName}")

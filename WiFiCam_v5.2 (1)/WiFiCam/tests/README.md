@@ -12,4 +12,11 @@ Jalankan ulang (Linux/Mac, butuh JDK 17+, kotlinc 1.9.x, ffmpeg dengan libx264/l
 
 Tes script OBS (Lua, OBS API tiruan): `pip install lupa && python3 tests/obs/test_lua.py`
 
+Tes parsing JPEG Canon EOS Live View (Kotlin standar):
+
+    kotlinc -jvm-target 17 app/src/main/java/com/hec/wificam/CanonEosLiveView.kt \
+        app/src/main/java/com/hec/wificam/CanonEosLiveViewParser.kt \
+        tests/canon/stubs/*.kt tests/canon/CanonLiveViewParserHarness.kt -include-runtime -d canon-liveview-test.jar
+    java -jar canon-liveview-test.jar
+
 Lihat RESULTS.txt untuk hasil dan angka aktual.
