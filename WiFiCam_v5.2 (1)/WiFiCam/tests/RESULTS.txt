@@ -1,0 +1,45 @@
+WiFiCam v5.1 - hasil pengujian
+Lingkungan: Linux 1 vCPU, JDK 21, kotlinc 1.9.24, FFmpeg 6.1.1 (libx264/libx265), loopback 127.0.0.1.
+Sumber video: klip sintetis testsrc2 yang di-encode x264/x265 (BUKAN kamera/MediaCodec HP). Latensi dan bandwidth loopback jauh lebih
+baik daripada WiFi sungguhan, jadi angka write/antrean di bawah tidak mewakili kondisi WiFi ramai.
+
+--- Server RTSP / RTP / ABR (kode asli, FFmpeg sebagai client)
+PASS ABR histeresis | stabil=true macet:12000?4000 (min 4000) penyebab=NETWORK pulih?12000 osilasi: 5 perubahan dalam 180 dtk, tanpa client=12000 encoder=ENCODER sinyalKuat=CLIENT
+PASS TIMEOUT HANDSHAKE + PUTUS MENDADAK | aktif saat idle=1, setelah timeout=0, setelah putus mendadak=0
+PASS LIFECYCLE 20 siklus start/stop | fd 6->7, thread rtsp/feeder 0->0, start ganda ditolak=true, port terpakai melempar error=true 
+PASS CLIENT KEDUA DITOLAK | client B status=503 rejected=1 client A frames=301 total koneksi=2
+PASS RECONNECT SETELAH CLIENT MATI | A frames sebelum mati=59 | B frame pertama 3132ms setelah A mati, B total=181 | rejected=0 total koneksi=2
+PASS BASELINE H.264 1920x1080@30 10000kbps 20s | ffmpeg frames=601 (min 540) drop=0 queueAgeMax=0ms writePeak=9ms writeAvg=0ms terkirim~9744kbps keyReq=1 ffErrors=0
+PASS BASELINE HEVC 1280x720@30 5000kbps 15s | ffmpeg frames=448 (min 390) drop=0 queueAgeMax=0ms writePeak=6ms writeAvg=0ms terkirim~4801kbps keyReq=1 ffErrors=0
+PASS CLIENT LAMBAT: drop terkendali + RTP valid | drop=102 (6 kejadian) queueBytesMax=364KB (batas 2048KB) queueAgeMax=534ms writePeak=1134ms | RTP: paket=2904 seqGap=0 tsMundur=0 lompatan=4 pemulihanBukanKeyframe=0 keyReq=7
+PASS CLIENT BASI DIGANTI | PLAY client C=200 | client D berhasil setelah 13582ms (percobaan=4) frames D=121 | rejected=1 drop=32
+PASS SOAK 150s 1080p30 H.264 (termasuk keepalive RTSP) | frames=4501 (min 4410) drop=0 queueAgeMax=0ms writePeak=5ms terkirim~10203kbps stallSampel=0 fd 8->7 heapMB 32->37 ffErrors=0
+
+--- Script OBS (Lua, OBS API tiruan; nama API diverifikasi terhadap header OBS terbaru)
+PASS validasi IP: yang benar diterima | [True, True, True, True]
+PASS validasi IP: yang salah ditolak tanpa error | [False, False, False, False, False, False]
+PASS port di luar 1024-65535 ditolak
+PASS buat sumber di scene aktif
+PASS setting sumber benar | rtsp://192.168.1.27:8554/live | rtsp_transport=tcp timeout=5000000 fflags=nobuffer flags=low_delay | buf=1
+PASS pembaruan memakai sumber yang sama (tidak ada duplikat)
+PASS mode stable | rtsp_transport=tcp timeout=8000000
+PASS mode balanced | rtsp_transport=tcp timeout=5000000 fflags=nobuffer flags=low_delay
+PASS tidak menimpa sumber non-Media Source
+PASS tanpa scene aktif: tidak crash, return false
+PASS gagal membuat source: ditangani
+PASS scene tipe group ditolak
+PASS gagal menambah ke scene ditangani, referensi dilepas
+PASS tidak ada kebocoran referensi (scene/source) | scene.refs=0 src.refs=0
+PASS watchdog: belum restart sebelum ~15 detik
+PASS watchdog: restart setelah 5 tick berhenti
+PASS watchdog: jeda 15 detik mencegah restart beruntun
+PASS watchdog: restart lagi setelah jeda
+PASS watchdog: tidak ada restart saat PLAYING
+PASS watchdog: nonaktif kalau opsi dimatikan
+PASS watchdog: tidak menyentuh source lain
+PASS tombol restart manual
+PASS script_unload melepas timer
+TOTAL: 23 / 23 lulus
+
+--- Compile-check seluruh app (kotlinc 1.9.24 terhadap android.jar API 34 + stub androidx): 73 class, 0 error
+--- BELUM / TIDAK BISA DIUJI di lingkungan ini: lihat WiFiCam_v5.1_REPORT.md bagian "Belum terselesaikan"

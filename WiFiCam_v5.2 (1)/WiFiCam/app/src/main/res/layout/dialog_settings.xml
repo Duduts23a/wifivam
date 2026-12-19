@@ -1,0 +1,70 @@
+<?xml version="1.0" encoding="utf-8"?>
+<ScrollView xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent"
+    android:layout_height="wrap_content">
+
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:orientation="vertical"
+        android:padding="20dp">
+
+        <TextView android:layout_width="wrap_content" android:layout_height="wrap_content"
+            android:text="Resolusi" />
+        <Spinner android:id="@+id/spResolution"
+            android:layout_width="match_parent" android:layout_height="wrap_content" />
+
+        <TextView android:layout_width="wrap_content" android:layout_height="wrap_content"
+            android:layout_marginTop="8dp" android:text="FPS" />
+        <Spinner android:id="@+id/spFps"
+            android:layout_width="match_parent" android:layout_height="wrap_content" />
+
+        <TextView android:layout_width="wrap_content" android:layout_height="wrap_content"
+            android:layout_marginTop="8dp" android:text="Kamera" />
+        <Spinner android:id="@+id/spCamera"
+            android:layout_width="match_parent" android:layout_height="wrap_content" />
+
+        <TextView android:layout_width="wrap_content" android:layout_height="wrap_content"
+            android:layout_marginTop="8dp" android:text="Bitrate (Mbps)" />
+        <EditText android:id="@+id/etBitrate"
+            android:layout_width="match_parent" android:layout_height="wrap_content"
+            android:inputType="number" />
+
+        <TextView android:layout_width="wrap_content" android:layout_height="wrap_content"
+            android:layout_marginTop="8dp" android:text="Port" />
+        <EditText android:id="@+id/etPort"
+            android:layout_width="match_parent" android:layout_height="wrap_content"
+            android:inputType="number" />
+
+        <TextView android:layout_width="wrap_content" android:layout_height="wrap_content"
+            android:layout_marginTop="8dp" android:text="Bitrate minimum adaptif (Mbps, 0 = otomatis)" />
+        <EditText android:id="@+id/etMinBitrate"
+            android:layout_width="match_parent" android:layout_height="wrap_content"
+            android:inputType="number" />
+
+        <TextView android:layout_width="wrap_content" android:layout_height="wrap_content"
+            android:layout_marginTop="8dp" android:text="Mode jaringan (buffer kirim)" />
+        <Spinner android:id="@+id/spBuffer"
+            android:layout_width="match_parent" android:layout_height="wrap_content" />
+
+        <TextView android:layout_width="wrap_content" android:layout_height="wrap_content"
+            android:layout_marginTop="8dp" android:text="Codec" />
+        <Spinner android:id="@+id/spCodec"
+            android:layout_width="match_parent" android:layout_height="wrap_content" />
+
+        <CheckBox
+            android:id="@+id/cbAdaptive"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="8dp"
+            android:text="Bitrate adaptif (turun otomatis saat WiFi drop)" />
+
+        <TextView
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="16dp"
+            android:text="OBS (Media Source) untuk delay minimum:\n• Local File: tanpa centang\n• Network Buffering: paling kiri\n• Use hardware decoding: tanpa centang\n• FFmpeg Options:\nrtsp_transport=tcp fflags=nobuffer flags=low_delay analyzeduration=0 probesize=32"
+            android:textIsSelectable="true"
+            android:textSize="12sp" />
+    </LinearLayout>
+</ScrollView>
